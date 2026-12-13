@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-APP_VERSION = "4.2.2"
+APP_VERSION = "4.2.3"
 _fault_stream = None
 
 

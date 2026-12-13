@@ -83,7 +83,11 @@ class OPCUAClient(QThread):
         chunk_size=32,
     ):
         super().__init__()
-        self.server_url = server_url
+        self.server_urls = (server_url,) if isinstance(server_url, str) else tuple(server_url)
+        if not self.server_urls:
+            raise ValueError("At least one OPC UA endpoint is required")
+        self._active_server_url = None
+        self._session_was_healthy = False
         self.tag_list = list(tag_list)
         self.running = True
         self.nodes = {}
@@ -176,6 +180,7 @@ class OPCUAClient(QThread):
                 reason = f"OPC UA 資料異常：品質不良 {len(bad)}、逾時 {len(stale)}、未知 {len(unknown)}"
             return {
                 "connected": self._transport_connected,
+                "active_server_url": self._active_server_url,
                 "worker_alive": self._worker_alive,
                 "worker_running": self._worker_alive,
                 "healthy": bool(healthy),
@@ -299,6 +304,7 @@ class OPCUAClient(QThread):
         healthy = snapshot["healthy"]
         if healthy and not self.is_connected:
             self.is_connected = True
+            self._session_was_healthy = True
             self._fault_announced = False
             LOGGER.info("OPC UA monitoring restored: %s points", len(self.nodes))
             self.connection_restored_signal.emit()
@@ -332,6 +338,7 @@ class OPCUAClient(QThread):
     def _mark_disconnected(self, reason):
         with self._lock:
             self._transport_connected = False
+            self._active_server_url = None
             self._session_generation += 1
             self._subscription_ready = False
             self._health_reason = str(reason)
@@ -646,18 +653,24 @@ class OPCUAClient(QThread):
                 await asyncio.wait_for(subscription.delete(), timeout=1.0)
             except Exception:
                 LOGGER.warning("OPC UA subscription cleanup failed", exc_info=True)
-        if self.client is not None:
+        client, self.client = self.client, None
+        if client is not None:
             try:
-                await asyncio.wait_for(self.client.disconnect(), timeout=1.0)
+                await asyncio.wait_for(client.disconnect(), timeout=1.0)
             except Exception:
                 LOGGER.warning("OPC UA disconnect failed", exc_info=True)
 
     async def _run_client(self):
         delay = 2.0
+        endpoint_index = 0
+        failed_attempts = 0
         self._wake_event = asyncio.Event()
         while self.running:
+            server_url = self.server_urls[endpoint_index]
+            self._session_was_healthy = False
             try:
-                self.client = self._client_factory(url=self.server_url)
+                LOGGER.info("OPC UA connecting: %s", server_url)
+                self.client = self._client_factory(url=server_url)
                 with self._lock:
                     self._revised_publishing_interval_ms = None
                     self._revised_monitored_items = {}
@@ -672,18 +685,28 @@ class OPCUAClient(QThread):
                 await asyncio.wait_for(
                     self.client.connect(), timeout=self.request_timeout
                 )
-                self._transport_connected = True
-                self._health_reason = "OPC UA 資料監看中"
-                delay = 2.0
+                with self._lock:
+                    self._transport_connected = True
+                    self._active_server_url = server_url
+                    self._health_reason = "OPC UA 資料監看中"
+                LOGGER.info("OPC UA connected: %s", server_url)
                 await self._monitor_connection()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                LOGGER.exception("OPC UA monitoring connection failed; retrying")
-                self._mark_disconnected(f"OPC UA 連線或監看失敗: {exc}")
+                LOGGER.exception("OPC UA monitoring failed: %s", server_url)
+                self._mark_disconnected(f"OPC UA 連線或監看失敗（{server_url}）: {exc}")
             finally:
                 await self._close_connection()
-            if self.running:
+            endpoint_index = (endpoint_index + 1) % len(self.server_urls)
+            if self._session_was_healthy:
+                # A working session starts a new retry round on the other endpoint.
+                failed_attempts = 0
+                delay = 2.0
+            else:
+                failed_attempts += 1
+            if self.running and failed_attempts >= len(self.server_urls):
+                failed_attempts = 0
                 self._wake_event.clear()
                 try:
                     await asyncio.wait_for(self._wake_event.wait(), timeout=delay)

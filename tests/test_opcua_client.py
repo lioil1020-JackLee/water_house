@@ -470,6 +470,74 @@ class OPCUAClientTests(unittest.TestCase):
         self.assertEqual(len(self.restored), 1)
         self.assertEqual(self.worker.read_value("A"), False)
 
+    def test_primary_connect_failure_restores_monitoring_through_backup(self):
+        attempts = []
+        primary, backup = FakeClient(), FakeClient()
+        primary.fail_connect = True
+        backup.values["node-A"] = data_value(True)
+
+        def factory(*, url):
+            attempts.append(url)
+            if url == "backup":
+                self.assertTrue(primary.disconnected)
+            return {"primary": primary, "backup": backup}[url]
+
+        worker = OPCUAClient(("primary", "backup"), self.worker.tag_list,
+                             client_factory=factory)
+        active_sessions = []
+
+        def stop_when_healthy():
+            health = worker.health_snapshot()
+            active_sessions.append((health["active_server_url"], worker.read_value("A")))
+            worker.running = False
+
+        worker.connection_restored_signal.connect(stop_when_healthy)
+        with self.assertLogs("ui.opcua_client", level="ERROR"):
+            asyncio.run(asyncio.wait_for(worker._run_client(), timeout=1.0))
+
+        self.assertEqual(attempts, ["primary", "backup"])
+        self.assertEqual(active_sessions, [("backup", True)])
+        self.assertTrue(backup.subscription.deleted)
+
+    def test_session_failure_switches_to_other_endpoint_in_both_directions(self):
+        attempts = []
+        clients = []
+        healthy_sessions = []
+
+        def factory(*, url):
+            if clients:
+                self.assertTrue(clients[-1].disconnected)
+                self.assertTrue(clients[-1].subscription.deleted)
+            client = FakeClient()
+            attempts.append(url)
+            clients.append(client)
+            healthy_checks = 0
+
+            async def check_connection():
+                nonlocal healthy_checks
+                if healthy_checks == 2:
+                    raise ConnectionError(f"lost {url}")
+                healthy_checks += 1
+
+            client.check_connection = check_connection
+            return client
+
+        worker = OPCUAClient(("primary", "backup"), self.worker.tag_list,
+                             client_factory=factory, poll_interval=0.001)
+
+        def on_restored():
+            healthy_sessions.append(worker.health_snapshot()["active_server_url"])
+            if len(attempts) == 3:
+                worker.running = False
+
+        worker.connection_restored_signal.connect(on_restored)
+        with self.assertLogs("ui.opcua_client", level="ERROR"):
+            asyncio.run(asyncio.wait_for(worker._run_client(), timeout=1.0))
+
+        self.assertEqual(attempts, ["primary", "backup", "primary"])
+        self.assertEqual(healthy_sessions, attempts)
+        self.assertEqual([len(client.read_batches) for client in clients], [3, 3, 1])
+
     def test_old_session_callbacks_are_ignored_after_disconnect(self):
         handler = _SubscriptionHandler(self.worker)
         self.worker._mark_disconnected("test")

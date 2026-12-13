@@ -190,8 +190,12 @@ class AlarmUiTests(unittest.TestCase):
             self.assertEqual(self.window._display_attempts, 1)
 
     def test_stopped_worker_schedules_recovery_without_clearing_pending(self):
-        with patch('ui.scada_dialog.OPCUAClient', FakeWorker):
+        with patch('ui.scada_dialog.OPCUAClient', side_effect=FakeWorker) as client_factory:
             self.window._start_opcua_client()
+            client_factory.assert_called_once_with(
+                ('opc.tcp://172.27.119.6:49320', 'opc.tcp://10.216.152.6:49320'),
+                self.window.opcua_tags,
+            )
             old = self.window.opcua_client
             self.update(201, True)
             old.running = False
@@ -215,9 +219,11 @@ class AlarmUiTests(unittest.TestCase):
 
     def test_timing_tooltip_keeps_requested_and_server_values_distinct(self):
         self.window._on_opcua_health({'healthy': True, 'connected': True, 'reason': 'test',
+                                     'active_server_url': 'opc.tcp://10.216.152.6:49320',
                                      'timing': {'requested_sampling_interval_ms': 100,
                                                 'requested_publishing_interval_ms': 200}})
         tooltip = self.window.health_label.toolTip()
+        self.assertIn('opc.tcp://10.216.152.6:49320', tooltip)
         self.assertIn('取樣要求：100 ms；伺服器核定：未取得', tooltip)
         self.assertIn('發布要求：200 ms；伺服器核定：未取得', tooltip)
         self.window._on_opcua_health({'healthy': True, 'connected': True, 'reason': 'test',

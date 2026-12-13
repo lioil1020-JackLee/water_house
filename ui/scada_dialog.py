@@ -42,6 +42,11 @@ def _load_popup_class():
 
 PopupDialog = _load_popup_class()
 
+OPC_UA_SERVER_URLS = (
+    'opc.tcp://172.27.119.6:49320',
+    'opc.tcp://10.216.152.6:49320',
+)
+
 
 # 房間數據（None 表示空位）
 ROOMS_DATA = {
@@ -1062,7 +1067,9 @@ class ScadaDialog(QMainWindow):
                                   f'監控異常／尚未就緒：{health.get("reason", "unknown")} '
                                   f'（失敗 {bad}、逾時 {stale}、未知 {unknown}）')
         self.health_label.setStyleSheet('' if healthy else 'color: #b45309; font-weight: bold;')
+        active_server = health.get('active_server_url') or '尚未連線'
         self.health_label.setToolTip(
+            f'目前 OPC UA 端點：{active_server}\n' +
             f'通訊警報：連續異常 {self.CONNECTION_ALARM_DELAY_SECONDS:g} 秒才提示；健康狀態即時顯示。\n' +
             self._opcua_timing_tooltip(health.get('timing', {})))
         if previous_reason != health.get('reason') or previous_healthy != healthy:
@@ -1111,9 +1118,8 @@ class ScadaDialog(QMainWindow):
             self._on_connection_lost()
             return
         self._opcua_restart_timer.stop()
-        server_url = 'opc.tcp://172.27.119.6:49320'
         try:
-            client = OPCUAClient(server_url, self.opcua_tags)
+            client = OPCUAClient(OPC_UA_SERVER_URLS, self.opcua_tags)
             previous_client = self.opcua_client
             self.opcua_client = client
             if previous_client is not None:
