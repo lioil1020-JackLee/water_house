@@ -197,9 +197,13 @@ class AlarmUiTests(unittest.TestCase):
                 self.window.opcua_tags,
             )
             old = self.window.opcua_client
+            old.health_signal.emit({'healthy': True, 'connected': True,
+                                    'active_server_url': 'opc.tcp://172.27.119.6:49320'})
+            self.assertEqual(self.window.opcua_ip_label.text(), 'OPC UA IP：172.27.119.6')
             self.update(201, True)
             old.running = False
             old.finished.emit()
+            self.assertEqual(self.window.opcua_ip_label.text(), 'OPC UA IP：未連線')
             self.assertTrue(self.window.monitoring_recovery_active)
             self.assertTrue(self.window._opcua_restart_timer.isActive())
             self.window._start_opcua_client()

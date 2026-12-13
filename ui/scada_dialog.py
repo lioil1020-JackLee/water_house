@@ -46,6 +46,7 @@ OPC_UA_SERVER_URLS = (
     'opc.tcp://172.27.119.6:49320',
     'opc.tcp://10.216.152.6:49320',
 )
+OPC_UA_IP_DISCONNECTED = 'OPC UA IP：未連線'
 
 
 # 房間數據（None 表示空位）
@@ -523,11 +524,19 @@ class ScadaDialog(QMainWindow):
         top_bar_layout = QHBoxLayout(top_bar)
         top_bar_layout.setContentsMargins(10, 5, 10, 5)
         status_layout = QVBoxLayout()
+        health_row = QHBoxLayout()
+        health_row.setSpacing(16)
+        self.opcua_ip_label = QLabel(OPC_UA_IP_DISCONNECTED)
+        ip_font = self.opcua_ip_label.font()
+        ip_font.setBold(True)
+        self.opcua_ip_label.setFont(ip_font)
         self.health_label = QLabel('監控啟動中，尚未取得警報資料')
         self.health_label.setWordWrap(True)
         self.pending_label = QLabel('本機沒有待確認警報')
         self.pending_label.setWordWrap(True)
-        status_layout.addWidget(self.health_label)
+        health_row.addWidget(self.opcua_ip_label)
+        health_row.addWidget(self.health_label, stretch=1)
+        status_layout.addLayout(health_row)
         status_layout.addWidget(self.pending_label)
         top_bar_layout.addLayout(status_layout, stretch=1)
         top_bar_layout.addStretch()  # 左側彈性空間，讓按鈕靠右
@@ -1067,9 +1076,11 @@ class ScadaDialog(QMainWindow):
                                   f'監控異常／尚未就緒：{health.get("reason", "unknown")} '
                                   f'（失敗 {bad}、逾時 {stale}、未知 {unknown}）')
         self.health_label.setStyleSheet('' if healthy else 'color: #b45309; font-weight: bold;')
-        active_server = health.get('active_server_url') or '尚未連線'
+        active_server = health.get('active_server_url') if health.get('connected') else None
+        server_ip = QUrl(active_server or '').host()
+        self.opcua_ip_label.setText(f'OPC UA IP：{server_ip}' if server_ip else OPC_UA_IP_DISCONNECTED)
         self.health_label.setToolTip(
-            f'目前 OPC UA 端點：{active_server}\n' +
+            f'目前 OPC UA 端點：{active_server or "尚未連線"}\n' +
             f'通訊警報：連續異常 {self.CONNECTION_ALARM_DELAY_SECONDS:g} 秒才提示；健康狀態即時顯示。\n' +
             self._opcua_timing_tooltip(health.get('timing', {})))
         if previous_reason != health.get('reason') or previous_healthy != healthy:
@@ -1113,6 +1124,7 @@ class ScadaDialog(QMainWindow):
             return
         if self.opcua_client is not None and self.opcua_client.isRunning():
             return
+        self.opcua_ip_label.setText(OPC_UA_IP_DISCONNECTED)
         if not self.opcua_tags:
             self.health_label.setText('監控未啟動：警報標籤檔案不存在或無法讀取')
             self._on_connection_lost()
@@ -1149,6 +1161,7 @@ class ScadaDialog(QMainWindow):
         self.monitoring_recovery_active = True
         self._fail_room_resets_for_worker(worker)
         record_alarm_event('monitoring_worker_stopped', unexpected=True)
+        self.opcua_ip_label.setText(OPC_UA_IP_DISCONNECTED)
         self.health_label.setText('監控執行緒已停止，5 秒後重新啟動；本機警報紀錄保留')
         self._on_connection_lost()
         self._opcua_restart_timer.start(5000)

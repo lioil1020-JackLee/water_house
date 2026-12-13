@@ -34,6 +34,7 @@ def run_self_test(output: Path) -> int:
 
         class OfflineSource(QObject):
             update_signal = pyqtSignal(dict)
+            health_signal = pyqtSignal(dict)
             write_failed_signal = pyqtSignal(str)
             write_result_signal = pyqtSignal(str, str, bool, str)
 
@@ -56,6 +57,7 @@ def run_self_test(output: Path) -> int:
         source = OfflineSource()
         window.opcua_client = source
         source.update_signal.connect(window._on_opcua_update)
+        source.health_signal.connect(window._on_opcua_health)
         source.write_result_signal.connect(window._on_room_reset_write_result)
         result = {
             "version": APP_VERSION,
@@ -76,6 +78,32 @@ def run_self_test(output: Path) -> int:
         def finish():
             reset_popup = None
             try:
+                ip_label = window.opcua_ip_label
+                result["checks"]["opc_ip_initially_disconnected"] = (
+                    ip_label.text() == "OPC UA IP：未連線"
+                )
+                primary_url = "opc.tcp://172.27.119.6:49320"
+                backup_url = "opc.tcp://10.216.152.6:49320"
+                source.health_signal.emit({
+                    "connected": True, "healthy": True, "active_server_url": primary_url,
+                })
+                result["checks"]["opc_ip_shows_primary_in_header"] = (
+                    ip_label.text() == "OPC UA IP：172.27.119.6"
+                    and ip_label.mapTo(window, ip_label.rect().topRight()).x()
+                    < window.health_label.mapTo(window, window.health_label.rect().topLeft()).x()
+                )
+                source.health_signal.emit({
+                    "connected": False, "healthy": False, "active_server_url": primary_url,
+                })
+                result["checks"]["opc_ip_clears_when_disconnected"] = (
+                    ip_label.text() == "OPC UA IP：未連線"
+                )
+                source.health_signal.emit({
+                    "connected": True, "healthy": True, "active_server_url": backup_url,
+                })
+                result["checks"]["opc_ip_updates_after_failover"] = (
+                    ip_label.text() == "OPC UA IP：10.216.152.6"
+                )
                 result["checks"][
                     "history_available_without_alarm"
                 ] = window.pending_button.isEnabled()
